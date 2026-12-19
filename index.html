@@ -9,6 +9,7 @@
     <title>TelePhone - Messenger, HD Audio & Video Calls</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.11.0/dist/livekit-client.umd.min.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
@@ -627,6 +628,7 @@
     <!-- LIVE AUDIO & VIDEO CALL OVERLAY -->
     <div id="call-overlay" class="hidden fixed inset-0 z-50 bg-[#0B141A] text-white flex-col justify-between overflow-hidden">
         <video id="remote-video" autoplay playsinline webkit-playsinline class="hidden absolute inset-0 w-full h-full object-cover z-0 bg-black"></video>
+        <div id="livekit-group-grid" class="hidden relative z-10 flex-1 w-full max-w-5xl mx-auto px-3 pt-16 pb-24 grid grid-cols-2 sm:grid-cols-3 gap-2.5 auto-rows-fr overflow-y-auto"></div>
         <video id="local-video" autoplay playsinline webkit-playsinline muted class="hidden mirror-video fixed top-20 right-4 w-28 h-40 sm:w-36 sm:h-52 object-cover rounded-2xl border-2 border-white/30 shadow-2xl z-20 bg-gray-900"></video>
         <audio id="remote-audio" autoplay playsinline></audio>
         <audio id="incoming-ringtone-audio" loop preload="auto" playsinline></audio>
@@ -635,6 +637,7 @@
             <div class="flex items-center gap-2 bg-black/45 backdrop-blur-md px-3.5 py-1.5 rounded-full">
                 <i class="fa-solid fa-lock text-[#25D366] text-xs"></i>
                 <span id="call-mode-badge" class="text-xs font-semibold">WebRTC HD Call</span>
+                <span id="group-participant-count" class="hidden text-[11px] font-bold bg-[#25D366]/20 text-[#25D366] px-2 py-0.5 rounded-full">0/6</span>
             </div>
             <div class="flex items-center gap-2 bg-black/45 backdrop-blur-md px-3.5 py-1.5 rounded-full">
                 <span class="w-2 h-2 rounded-full bg-[#25D366] animate-pulse"></span>
@@ -4098,7 +4101,10 @@ function toggleEmojiPicker(force) {
         function openNewCommunityModal() { openAddContactModal('community', 'New Community'); }
         function openNewChannelModal() { openAddContactModal('channel', 'New Channel'); }
         function openNewPrivateChat() { toggleFabMenu(); }
-        function openNewGroupCall() { toggleFabMenu(); showToast('Group call is not supported yet. Tap a phone icon for a 1-to-1 call.'); }
+        function openNewGroupCall() {
+            toggleFabMenu();
+            openLiveKitGroupCallModal();
+        }
         function closeAddContactModal() { stopContactQRScanner(); document.getElementById('new-contact-modal').classList.add('hidden'); }
 
         function createNewConversation() {
@@ -4458,6 +4464,575 @@ function toggleEmojiPicker(force) {
 
         function escapeHTML(str) {
             return String(str || '').replace(/[&<>'"]/g, tag => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[tag]));
+        }
+    </script>
+
+    <!-- LIVEKIT 6-PERSON GROUP CALL JOIN MODAL -->
+    <div id="livekit-group-modal" class="hidden fixed inset-0 z-[110] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white dark:bg-wa-headerDark w-full max-w-md rounded-2xl p-5 shadow-2xl border border-gray-200 dark:border-gray-700 space-y-4">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h3 class="font-extrabold text-lg text-[#008069] dark:text-[#25D366]">Group Video Call (Max 6)</h3>
+                    <p class="text-xs text-gray-500 dark:text-gray-400">LiveKit Room · Firebase Token Generator</p>
+                </div>
+                <button type="button" onclick="closeLiveKitGroupCallModal()" class="w-8 h-8 rounded-full bg-gray-100 dark:bg-wa-hoverDark flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="space-y-3">
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-1">Group Room Name</label>
+                    <input id="lk-group-room-input" type="text" placeholder="e.g., facetoface-family-room" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3.5 py-2.5 text-sm focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-1">Your Display Name</label>
+                    <input id="lk-group-name-input" type="text" placeholder="Your name" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3.5 py-2.5 text-sm focus:outline-none">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-600 dark:text-gray-300 mb-1">Token Function Endpoint (optional override)</label>
+                    <input id="lk-token-endpoint-input" type="url" placeholder="https://telephone-livekit-token.jakir-compugast1012.workers.dev" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3.5 py-2 text-xs focus:outline-none">
+                </div>
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-1">
+                <button type="button" onclick="closeLiveKitGroupCallModal()" class="px-4 py-2 rounded-xl bg-gray-100 dark:bg-wa-bgDark text-xs font-bold">Cancel</button>
+                <button type="button" onclick="joinLiveKitGroupCallFromModal()" class="px-5 py-2.5 rounded-xl bg-[#008069] hover:bg-[#005C4B] text-white text-xs font-extrabold flex items-center gap-2 shadow">
+                    <i class="fa-solid fa-video"></i>
+                    <span>Join Group Call</span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const LIVEKIT_MAX_PARTICIPANTS = 6;
+        const DEFAULT_LIVEKIT_CONFIG = {
+            wsUrl: 'wss://telephone-73fqa5yb.livekit.cloud',
+            apiKey: 'APIWH6pigFCKTEA',
+            projectId: 'facetoface-140b9-fbc1f',
+            region: 'asia-southeast1',
+            tokenEndpoint: 'https://telephone-livekit-token.jakir-compugast1012.workers.dev'
+        };
+        const LIVEKIT_STORAGE_KEY = 'f2f_livekit_config_v1';
+
+        let livekitRoom = null;
+        let livekitGroupActive = false;
+        let livekitActiveRoomName = '';
+        let livekitSpeakerRoute = 'speaker';
+        let livekitConfig = loadLiveKitConfig();
+
+        function loadLiveKitConfig() {
+            try {
+                const raw = JSON.parse(localStorage.getItem(LIVEKIT_STORAGE_KEY) || '{}');
+                return {
+                    wsUrl: (raw.wsUrl || DEFAULT_LIVEKIT_CONFIG.wsUrl).trim(),
+                    apiKey: (raw.apiKey || DEFAULT_LIVEKIT_CONFIG.apiKey).trim(),
+                    tokenEndpoint: (raw.tokenEndpoint || DEFAULT_LIVEKIT_CONFIG.tokenEndpoint).trim()
+                };
+            } catch (e) {
+                return { ...DEFAULT_LIVEKIT_CONFIG };
+            }
+        }
+
+        function saveLiveKitConfig(partial = {}) {
+            livekitConfig = { ...loadLiveKitConfig(), ...partial };
+            try {
+                localStorage.setItem(LIVEKIT_STORAGE_KEY, JSON.stringify(livekitConfig));
+            } catch (e) {}
+            return livekitConfig;
+        }
+
+        function sanitizeLiveKitRoom(raw) {
+            return String(raw || 'facetoface-group-6')
+                .trim()
+                .replace(/[^a-zA-Z0-9_-]/g, '_')
+                .slice(0, 100) || 'facetoface-group-6';
+        }
+
+        function sanitizeLiveKitIdentity(raw) {
+            return String(raw || 'user_' + Math.random().toString(36).slice(2, 7))
+                .trim()
+                .replace(/[^a-zA-Z0-9_-]/g, '_')
+                .slice(0, 80) || 'participant';
+        }
+
+        function openLiveKitGroupCallModal(presetRoom = '') {
+            const modal = document.getElementById('livekit-group-modal');
+            if (!modal) return;
+            const roomInput = document.getElementById('lk-group-room-input');
+            const nameInput = document.getElementById('lk-group-name-input');
+            const epInput = document.getElementById('lk-token-endpoint-input');
+            const activeConv = typeof activeChatId !== 'undefined' && state?.conversations
+                ? state.conversations.find(c => c.id === activeChatId)
+                : null;
+            const suggestedRoom = presetRoom || (activeConv && activeConv.isGroup
+                ? sanitizeLiveKitRoom(activeConv.peerId || activeConv.id || activeConv.name)
+                : sanitizeLiveKitRoom(state?.user?.callRoomId || 'facetoface-group-6'));
+            if (roomInput) roomInput.value = suggestedRoom;
+            if (nameInput) nameInput.value = (state?.user?.name || 'Member').trim();
+            if (epInput) epInput.value = livekitConfig.tokenEndpoint || DEFAULT_LIVEKIT_CONFIG.tokenEndpoint;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeLiveKitGroupCallModal() {
+            const modal = document.getElementById('livekit-group-modal');
+            if (!modal) return;
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        async function joinLiveKitGroupCallFromModal() {
+            const roomInput = document.getElementById('lk-group-room-input');
+            const nameInput = document.getElementById('lk-group-name-input');
+            const epInput = document.getElementById('lk-token-endpoint-input');
+            const roomName = sanitizeLiveKitRoom(roomInput?.value);
+            const displayName = (nameInput?.value || state?.user?.name || 'Member').trim();
+            const tokenEndpoint = (epInput?.value || livekitConfig.tokenEndpoint || DEFAULT_LIVEKIT_CONFIG.tokenEndpoint).trim();
+            saveLiveKitConfig({ tokenEndpoint });
+            closeLiveKitGroupCallModal();
+            await startLiveKitGroupCall({ roomName, displayName, tokenEndpoint, wantVideo: true });
+        }
+
+        async function fetchLiveKitRoomToken({ roomName, identity, name, tokenEndpoint }) {
+            const endpoint = (tokenEndpoint || livekitConfig.tokenEndpoint || DEFAULT_LIVEKIT_CONFIG.tokenEndpoint).trim();
+            if (!endpoint) {
+                throw new Error('LiveKit token endpoint is not configured');
+            }
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    roomName,
+                    identity,
+                    name,
+                    maxParticipants: LIVEKIT_MAX_PARTICIPANTS,
+                    wsUrl: livekitConfig.wsUrl || DEFAULT_LIVEKIT_CONFIG.wsUrl
+                })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.status === 409 || data.code === 'ROOM_FULL') {
+                throw new Error('Group call is full (maximum 6 participants allowed)');
+            }
+            if (!res.ok || !data.token) {
+                throw new Error(data.error || 'Could not get LiveKit room token from Firebase Functions');
+            }
+            return {
+                token: data.token,
+                url: (data.url || livekitConfig.wsUrl || DEFAULT_LIVEKIT_CONFIG.wsUrl).trim(),
+                maxParticipants: Number(data.maxParticipants || LIVEKIT_MAX_PARTICIPANTS)
+            };
+        }
+
+        function updateGroupParticipantBadge() {
+            const badge = document.getElementById('group-participant-count');
+            if (!badge) return;
+            if (!livekitGroupActive || !livekitRoom) {
+                badge.classList.add('hidden');
+                return;
+            }
+            const total = 1 + (livekitRoom.remoteParticipants ? livekitRoom.remoteParticipants.size : 0);
+            badge.textContent = `${Math.min(total, LIVEKIT_MAX_PARTICIPANTS)}/${LIVEKIT_MAX_PARTICIPANTS}`;
+            badge.classList.remove('hidden');
+        }
+
+        function setLiveKitAudioOutputMode(useSpeaker) {
+            livekitSpeakerRoute = useSpeaker ? 'speaker' : 'earpiece';
+            const audioEl = document.getElementById('remote-audio');
+            const native = window.FaceToFaceNative;
+            try {
+                if (native && typeof native.setSpeakerphone === 'function') {
+                    native.setSpeakerphone(!!useSpeaker);
+                }
+            } catch (e) {}
+            if (audioEl) {
+                audioEl.muted = false;
+                audioEl.volume = useSpeaker ? 1.0 : 0.35;
+                audioEl.play().catch(() => {});
+            }
+            document.querySelectorAll('#livekit-group-grid audio').forEach(el => {
+                el.muted = false;
+                el.volume = useSpeaker ? 1.0 : 0.35;
+                el.play().catch(() => {});
+            });
+            if (livekitRoom && typeof livekitRoom.switchActiveDevice === 'function' && navigator.mediaDevices?.enumerateDevices) {
+                navigator.mediaDevices.enumerateDevices().then(devices => {
+                    const outputs = devices.filter(d => d.kind === 'audiooutput');
+                    const chosen = useSpeaker
+                        ? outputs.find(d => /speaker/i.test(d.label)) || outputs[0]
+                        : outputs.find(d => /earpiece|head|receiver/i.test(d.label)) || outputs[0];
+                    if (chosen && chosen.deviceId) {
+                        livekitRoom.switchActiveDevice('audiooutput', chosen.deviceId).catch(() => {});
+                        if (audioEl && typeof audioEl.setSinkId === 'function') {
+                            audioEl.setSinkId(chosen.deviceId).catch(() => {});
+                        }
+                    }
+                }).catch(() => {});
+            }
+        }
+
+        function ensureGroupTileElement(tileId, labelText, isLocal = false) {
+            const grid = document.getElementById('livekit-group-grid');
+            if (!grid) return null;
+            let card = document.getElementById(tileId);
+            if (!card) {
+                card = document.createElement('div');
+                card.id = tileId;
+                card.className = 'relative rounded-2xl bg-[#1F2C34] border border-white/15 overflow-hidden flex items-center justify-center min-h-[150px] shadow-lg';
+
+                const placeholder = document.createElement('div');
+                placeholder.className = 'lk-avatar-fallback flex flex-col items-center justify-center text-center p-3';
+                placeholder.innerHTML = `<div class="w-14 h-14 rounded-full bg-[#008069] text-white font-extrabold text-lg flex items-center justify-center mb-1.5">${escapeHTML((labelText || '?').slice(0, 2).toUpperCase())}</div><span class="text-xs font-bold text-white/90 truncate max-w-[140px]">${escapeHTML(labelText)}</span>`;
+
+                const badge = document.createElement('div');
+                badge.className = 'lk-label-badge absolute bottom-2 left-2 z-20 bg-black/65 backdrop-blur-xs text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1.5 max-w-[85%] truncate';
+                badge.textContent = isLocal ? `${labelText} (You)` : labelText;
+
+                card.appendChild(placeholder);
+                card.appendChild(badge);
+                grid.appendChild(card);
+            }
+            return card;
+        }
+
+        function attachTrackToGroupTile(tileId, track, labelText, isLocal = false) {
+            const card = ensureGroupTileElement(tileId, labelText, isLocal);
+            if (!card || !track) return;
+            const kind = track.kind;
+            if (kind === 'video') {
+                let videoEl = card.querySelector('video');
+                if (!videoEl) {
+                    videoEl = document.createElement('video');
+                    videoEl.autoplay = true;
+                    videoEl.playsinline = true;
+                    videoEl.setAttribute('playsinline', '');
+                    videoEl.setAttribute('webkit-playsinline', '');
+                    videoEl.className = isLocal
+                        ? 'w-full h-full object-cover mirror-video relative z-10'
+                        : 'w-full h-full object-cover relative z-10';
+                    card.appendChild(videoEl);
+                }
+                track.attach(videoEl);
+                videoEl.play().catch(() => {});
+                const fallback = card.querySelector('.lk-avatar-fallback');
+                if (fallback) fallback.classList.add('hidden');
+            } else if (kind === 'audio' && !isLocal) {
+                let audioEl = card.querySelector('audio');
+                if (!audioEl) {
+                    audioEl = document.createElement('audio');
+                    audioEl.autoplay = true;
+                    audioEl.playsinline = true;
+                    audioEl.setAttribute('playsinline', '');
+                    card.appendChild(audioEl);
+                }
+                track.attach(audioEl);
+                audioEl.muted = false;
+                audioEl.volume = livekitSpeakerRoute === 'speaker' ? 1.0 : 0.35;
+                audioEl.play().catch(() => {});
+            }
+        }
+
+        function detachTrackFromGroupTile(tileId, track) {
+            const card = document.getElementById(tileId);
+            if (!track) return;
+            try { track.detach(); } catch (e) {}
+            if (card && track.kind === 'video') {
+                const videoEl = card.querySelector('video');
+                if (videoEl) videoEl.remove();
+                const fallback = card.querySelector('.lk-avatar-fallback');
+                if (fallback) fallback.classList.remove('hidden');
+            }
+        }
+
+        function removeGroupTile(tileId) {
+            const card = document.getElementById(tileId);
+            if (card) card.remove();
+            updateGroupParticipantBadge();
+        }
+
+        function syncRemoteParticipantTracks(participant) {
+            if (!participant) return;
+            const tileId = 'lk-tile-' + sanitizeLiveKitIdentity(participant.identity);
+            const displayLabel = participant.name || participant.identity || 'Participant';
+            ensureGroupTileElement(tileId, displayLabel, false);
+            if (participant.trackPublications) {
+                participant.trackPublications.forEach(pub => {
+                    if (pub && pub.isSubscribed && pub.track) {
+                        attachTrackToGroupTile(tileId, pub.track, displayLabel, false);
+                    }
+                });
+            }
+            updateGroupParticipantBadge();
+        }
+
+        function bindLiveKitRoomEvents(room) {
+            room.on('participantConnected', participant => {
+                const count = 1 + room.remoteParticipants.size;
+                if (count > LIVEKIT_MAX_PARTICIPANTS) {
+                    room.disconnect();
+                    showToast('Group call limit (6 participants) reached');
+                    endActiveCall(false);
+                    return;
+                }
+                syncRemoteParticipantTracks(participant);
+                showToast(`${participant.name || participant.identity} joined the call`);
+            });
+
+            room.on('participantDisconnected', participant => {
+                const tileId = 'lk-tile-' + sanitizeLiveKitIdentity(participant.identity);
+                removeGroupTile(tileId);
+                showToast(`${participant.name || participant.identity} left the call`);
+            });
+
+            room.on('trackSubscribed', (track, publication, participant) => {
+                const tileId = 'lk-tile-' + sanitizeLiveKitIdentity(participant.identity);
+                attachTrackToGroupTile(tileId, track, participant.name || participant.identity, false);
+            });
+
+            room.on('trackUnsubscribed', (track, publication, participant) => {
+                const tileId = 'lk-tile-' + sanitizeLiveKitIdentity(participant.identity);
+                detachTrackFromGroupTile(tileId, track);
+            });
+
+            room.on('disconnected', () => {
+                if (livekitGroupActive) {
+                    endActiveCall(false);
+                }
+            });
+        }
+
+        async function startLiveKitGroupCall({ roomName, displayName, tokenEndpoint, wantVideo = true }) {
+            if (typeof LivekitClient === 'undefined' || !LivekitClient.Room) {
+                showToast('LiveKit SDK failed to load. Check internet connection.');
+                return;
+            }
+            if (state?.admin?.callLock) {
+                showToast('Calls are locked by Admin!');
+                return;
+            }
+            try {
+                primeRemoteAudioElement();
+                acquireCallWakeLock();
+                micMuted = false;
+                camDisabled = !wantVideo;
+                speakerEnabled = true;
+                livekitSpeakerRoute = 'speaker';
+                currentCallType = wantVideo ? 'video' : 'audio';
+
+                const cleanRoom = sanitizeLiveKitRoom(roomName);
+                const identityBase = sanitizeLiveKitIdentity(state?.user?.callRoomId || state?.user?.phone || displayName);
+                const identity = `${identityBase}_${Math.random().toString(36).slice(2, 5)}`;
+
+                livekitActiveRoomName = cleanRoom;
+                livekitGroupActive = true;
+
+                showCallUI(cleanRoom, `${LIVEKIT_MAX_PARTICIPANTS}-Person LiveKit Group`, wantVideo);
+                document.getElementById('call-mode-badge').textContent = 'LiveKit Group Call';
+                document.getElementById('call-status-text').textContent = 'Requesting token & connecting...';
+                document.getElementById('call-avatar-center')?.classList.add('hidden');
+                document.getElementById('remote-video')?.classList.add('hidden');
+                document.getElementById('local-video')?.classList.add('hidden');
+
+                const grid = document.getElementById('livekit-group-grid');
+                if (grid) {
+                    grid.innerHTML = '';
+                    grid.classList.remove('hidden');
+                }
+
+                const { token, url } = await fetchLiveKitRoomToken({
+                    roomName: cleanRoom,
+                    identity,
+                    name: displayName,
+                    tokenEndpoint
+                });
+
+                const room = new LivekitClient.Room({
+                    adaptiveStream: true,
+                    dynacast: true
+                });
+                livekitRoom = room;
+                bindLiveKitRoomEvents(room);
+
+                await room.connect(url, token);
+
+                // Enforce max 6 participants on connect
+                if (room.remoteParticipants && room.remoteParticipants.size >= LIVEKIT_MAX_PARTICIPANTS) {
+                    await room.disconnect();
+                    throw new Error('Group call is full (max 6 participants)');
+                }
+
+                await room.localParticipant.setMicrophoneEnabled(true);
+                if (wantVideo) {
+                    try {
+                        await room.localParticipant.setCameraEnabled(true);
+                    } catch (camErr) {
+                        camDisabled = true;
+                        currentCallType = 'audio';
+                        showToast('Camera unavailable — joined group call with Audio');
+                    }
+                }
+
+                const localTileId = 'lk-tile-' + sanitizeLiveKitIdentity(identity);
+                ensureGroupTileElement(localTileId, displayName, true);
+                room.localParticipant.trackPublications.forEach(pub => {
+                    if (pub && pub.track) {
+                        attachTrackToGroupTile(localTileId, pub.track, displayName, true);
+                    }
+                });
+
+                if (room.remoteParticipants) {
+                    room.remoteParticipants.forEach(p => syncRemoteParticipantTracks(p));
+                }
+
+                activeCallConnected = true;
+                updateGroupParticipantBadge();
+                updateMediaControlIcons();
+                setLiveKitAudioOutputMode(true);
+                startCallTimer();
+                document.getElementById('call-status-text').textContent = 'Group Call Live';
+                addCallHistoryEntry({
+                    phone: cleanRoom,
+                    name: `${cleanRoom} (Group)`,
+                    direction: 'outgoing',
+                    type: camDisabled ? 'audio' : 'video',
+                    status: 'completed',
+                    duration: 0,
+                    trackActive: true
+                });
+            } catch (err) {
+                console.warn('LiveKit group call error:', err);
+                showToast(err?.message || 'Could not start LiveKit group call');
+                cleanupLiveKitGroupCallState();
+                endActiveCall(false);
+            }
+        }
+
+        function cleanupLiveKitGroupCallState() {
+            livekitGroupActive = false;
+            livekitActiveRoomName = '';
+            const grid = document.getElementById('livekit-group-grid');
+            if (grid) {
+                grid.innerHTML = '';
+                grid.classList.add('hidden');
+            }
+            const badge = document.getElementById('group-participant-count');
+            if (badge) badge.classList.add('hidden');
+            const room = livekitRoom;
+            livekitRoom = null;
+            if (room) {
+                try { room.disconnect(); } catch (e) {}
+            }
+        }
+
+        // Wrap / extend existing call controls for LiveKit group mode while preserving 1-to-1 PeerJS behavior
+        const _origToggleMicMute = window.toggleMicMute;
+        window.toggleMicMute = async function() {
+            if (livekitGroupActive && livekitRoom) {
+                micMuted = !micMuted;
+                try {
+                    await livekitRoom.localParticipant.setMicrophoneEnabled(!micMuted);
+                } catch (e) {}
+                updateMediaControlIcons();
+                showToast(micMuted ? 'Microphone muted' : 'Microphone unmuted');
+                return;
+            }
+            if (typeof _origToggleMicMute === 'function') return _origToggleMicMute();
+        };
+
+        const _origToggleCamVideo = window.toggleCamVideo;
+        window.toggleCamVideo = async function() {
+            if (livekitGroupActive && livekitRoom) {
+                const nextEnabled = camDisabled;
+                try {
+                    await livekitRoom.localParticipant.setCameraEnabled(nextEnabled);
+                    camDisabled = !nextEnabled;
+                    if (nextEnabled) {
+                        const localTileId = 'lk-tile-' + sanitizeLiveKitIdentity(livekitRoom.localParticipant.identity);
+                        const label = livekitRoom.localParticipant.name || 'You';
+                        livekitRoom.localParticipant.trackPublications.forEach(pub => {
+                            if (pub && pub.track && pub.track.kind === 'video') {
+                                attachTrackToGroupTile(localTileId, pub.track, label, true);
+                            }
+                        });
+                    }
+                    updateMediaControlIcons();
+                    showToast(camDisabled ? 'Camera turned off' : 'Camera turned on');
+                } catch (e) {
+                    showToast('Could not toggle camera');
+                }
+                return;
+            }
+            if (typeof _origToggleCamVideo === 'function') return _origToggleCamVideo();
+        };
+
+        const _origToggleSpeaker = window.toggleSpeaker;
+        window.toggleSpeaker = async function() {
+            if (livekitGroupActive) {
+                speakerEnabled = !speakerEnabled;
+                setLiveKitAudioOutputMode(speakerEnabled);
+                updateMediaControlIcons();
+                showToast(speakerEnabled ? 'Speaker ON (লাউডস্পিকার)' : 'Phone Earpiece / Normal Mode');
+                return;
+            }
+            if (typeof _origToggleSpeaker === 'function') return _origToggleSpeaker();
+        };
+
+        const _origSwitchCameraFacing = window.switchCameraFacing;
+        window.switchCameraFacing = async function() {
+            if (livekitGroupActive && livekitRoom) {
+                facingMode = facingMode === 'user' ? 'environment' : 'user';
+                try {
+                    await livekitRoom.localParticipant.setCameraEnabled(false);
+                    await livekitRoom.localParticipant.setCameraEnabled(true, {
+                        facingMode: { ideal: facingMode }
+                    });
+                    const localTileId = 'lk-tile-' + sanitizeLiveKitIdentity(livekitRoom.localParticipant.identity);
+                    const label = livekitRoom.localParticipant.name || 'You';
+                    livekitRoom.localParticipant.trackPublications.forEach(pub => {
+                        if (pub && pub.track && pub.track.kind === 'video') {
+                            attachTrackToGroupTile(localTileId, pub.track, label, true);
+                        }
+                    });
+                    showToast(facingMode === 'user' ? 'Front camera active' : 'Back camera active');
+                } catch (e) {
+                    showToast('Could not switch camera');
+                }
+                return;
+            }
+            if (typeof _origSwitchCameraFacing === 'function') return _origSwitchCameraFacing();
+        };
+
+        const _origEndActiveCall = window.endActiveCall;
+        window.endActiveCall = function(closePeerCall = true) {
+            if (livekitGroupActive || livekitRoom) {
+                cleanupLiveKitGroupCallState();
+            }
+            if (typeof _origEndActiveCall === 'function') return _origEndActiveCall(closePeerCall);
+        };
+
+        // Inject LiveKit Token Endpoint field into Call Settings modal when opened
+        const _origOpenSettingsDetail = window.openSettingsDetail;
+        window.openSettingsDetail = function(type) {
+            if (typeof _origOpenSettingsDetail === 'function') _origOpenSettingsDetail(type);
+            if (type === 'calls') {
+                const body = document.getElementById('settings-detail-body');
+                if (body && !document.getElementById('settings-lk-token-url')) {
+                    const box = document.createElement('div');
+                    box.className = 'border-t pt-3 mt-3 space-y-2';
+                    box.innerHTML = `
+                        <p class="font-bold text-sm">LiveKit Group Video Room (Max 6)</p>
+                        <p class="text-xs text-gray-500">Server URL: ${escapeHTML(livekitConfig.wsUrl)} · Key: ${escapeHTML(livekitConfig.apiKey)}</p>
+                        <input id="settings-lk-token-url" type="url" placeholder="https://telephone-livekit-token.jakir-compugast1012.workers.dev" value="${escapeHTML(livekitConfig.tokenEndpoint || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <button type="button" onclick="saveLiveKitTokenEndpointFromSettings()" class="w-full py-2 rounded-full bg-[#008069] text-white font-bold text-xs">Save LiveKit Token Endpoint</button>
+                    `;
+                    body.appendChild(box);
+                }
+            }
+        };
+
+        function saveLiveKitTokenEndpointFromSettings() {
+            const val = (document.getElementById('settings-lk-token-url')?.value || '').trim();
+            saveLiveKitConfig({ tokenEndpoint: val || DEFAULT_LIVEKIT_CONFIG.tokenEndpoint });
+            showToast('LiveKit token endpoint saved');
         }
     </script>
 </body>
