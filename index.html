@@ -12,6 +12,7 @@
     <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.11.0/dist/livekit-client.umd.min.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging-compat.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -1033,7 +1034,11 @@
             try {
                 if (typeof firebase === 'undefined') return;
                 if (!firebase.apps.length) {
-                    firebase.initializeApp({ databaseURL: FIREBASE_DB_URL });
+                    const fbCfg = { databaseURL: FIREBASE_DB_URL, projectId: 'facetoface-140b9-fbc1f' };
+                    if (PUSH_SERVER_CONFIG.firebaseApiKey) fbCfg.apiKey = PUSH_SERVER_CONFIG.firebaseApiKey;
+                    if (PUSH_SERVER_CONFIG.messagingSenderId) fbCfg.messagingSenderId = PUSH_SERVER_CONFIG.messagingSenderId;
+                    if (PUSH_SERVER_CONFIG.firebaseAppId) fbCfg.appId = PUSH_SERVER_CONFIG.firebaseAppId;
+                    firebase.initializeApp(fbCfg);
                 }
                 const db = firebase.database();
                 rtdbRef = db.ref('facetoface_shared_v1');
@@ -1054,11 +1059,15 @@
                     }
                     pushQueueRef.child(key).remove().catch(() => {});
                     if (!activeMediaCall && !pendingIncomingCall) {
+                        if (p.signalKey && !pendingSignalKey) {
+                            pendingSignalKey = p.signalKey;
+                            try { watchCallSignal(callsRef.child(pendingSignalKey)); } catch (e) {}
+                        }
                         currentCallType = p.callType === 'audio' ? 'audio' : 'video';
                         document.getElementById('incoming-caller-name').textContent = p.callerName || p.fromRoom || 'Incoming Caller';
                         document.getElementById('incoming-call-type-label').textContent = currentCallType === 'video' ? 'Live HD Video Call' : 'Live HD Audio Call';
                         document.getElementById('incoming-call-icon').className = currentCallType === 'video' ? 'fa-solid fa-video' : 'fa-solid fa-phone';
-                        triggerIncomingCallAlert(p.callerName || p.fromRoom || 'Incoming Caller', currentCallType, p.fromRoom || '');
+                        triggerIncomingCallAlert(p.callerName || p.fromRoom || 'Incoming Caller', currentCallType, p.fromRoom || '', p.signalKey || '');
                     }
                 });
 
@@ -1109,6 +1118,9 @@
                 });
 
                 listenFirebaseCallSignals();
+                if (typeof initFcmWebPush === 'function') {
+                    initFcmWebPush(false).catch(() => {});
+                }
             } catch (e) {
                 console.warn('Firebase init skipped:', e);
             }
@@ -1155,6 +1167,7 @@
             const modal = document.getElementById('incoming-call-modal');
             modal.classList.add('hidden');
             modal.classList.remove('flex');
+            stopIncomingVibration();
         }
 
         // The other phone removes the signal when it cancels, declines or hangs up
@@ -1273,12 +1286,38 @@
             }
         }
 
-        function triggerIncomingCallAlert(callerName, callType, callerPhone) {
+        let incomingVibrateTimer = null;
+        function startIncomingVibration() {
+            stopIncomingVibration();
+            try { navigator.vibrate?.([500, 250, 500, 250, 500]); } catch (e) {}
+            incomingVibrateTimer = setInterval(() => {
+                const m = document.getElementById('incoming-call-modal');
+                if (!m || m.classList.contains('hidden')) {
+                    stopIncomingVibration();
+                    return;
+                }
+                try { navigator.vibrate?.([500, 250, 500]); } catch (e) {}
+            }, 2200);
+        }
+        function stopIncomingVibration() {
+            if (incomingVibrateTimer) {
+                clearInterval(incomingVibrateTimer);
+                incomingVibrateTimer = null;
+            }
+            try { navigator.vibrate?.(0); } catch (e) {}
+        }
+
+        function triggerIncomingCallAlert(callerName, callType, callerPhone, signalKey) {
+            if (signalKey && !pendingSignalKey) {
+                pendingSignalKey = signalKey;
+                try { if (callsRef) watchCallSignal(callsRef.child(pendingSignalKey)); } catch (e) {}
+            }
             const modal = document.getElementById('incoming-call-modal');
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             acquireCallWakeLock();
             startRingtone();
+            startIncomingVibration();
             try { window.FaceToFaceNative?.onIncomingCall?.(callerName, callType, callerPhone || ''); } catch (e) {}
             try { window.FaceToFaceNative?.playRingtone?.(); } catch (e) {}
 
@@ -1287,12 +1326,23 @@
                 const options = {
                     body: 'Tap to open and receive the call',
                     icon: 'telephone-512x512.png',
-                    badge: 'telephone-512x512.png',
+                    badge: 'telephone-192x192.png',
                     tag: 'telephone-incoming-call',
                     renotify: true,
                     requireInteraction: true,
                     silent: false,
-                    vibrate: [500, 250, 500, 250, 500]
+                    vibrate: [500, 250, 500, 250, 500],
+                    data: {
+                        url: './index.html',
+                        callType: callType === 'audio' ? 'audio' : 'video',
+                        callerName: callerName || 'TelePhone',
+                        callerPhone: callerPhone || '',
+                        signalKey: signalKey || pendingSignalKey || ''
+                    },
+                    actions: [
+                        { action: 'accept', title: 'Answer' },
+                        { action: 'reject', title: 'Decline' }
+                    ]
                 };
                 if ('serviceWorker' in navigator) {
                     navigator.serviceWorker.ready.then(reg => {
@@ -1962,9 +2012,14 @@
                 return {
                     fcmToken: typeof saved.fcmToken === 'string' ? saved.fcmToken : '',
                     webhookUrl: typeof saved.webhookUrl === 'string' ? saved.webhookUrl : '',
-                    vapidPublicKey: typeof saved.vapidPublicKey === 'string' ? saved.vapidPublicKey : ''
+                    vapidPublicKey: typeof saved.vapidPublicKey === 'string' ? saved.vapidPublicKey : '',
+                    firebaseApiKey: typeof saved.firebaseApiKey === 'string' ? saved.firebaseApiKey : '',
+                    messagingSenderId: typeof saved.messagingSenderId === 'string' ? saved.messagingSenderId : '',
+                    firebaseAppId: typeof saved.firebaseAppId === 'string' ? saved.firebaseAppId : ''
                 };
-            } catch (e) { return { fcmToken: '', webhookUrl: '', vapidPublicKey: '' }; }
+            } catch (e) {
+                return { fcmToken: '', webhookUrl: '', vapidPublicKey: '', firebaseApiKey: '', messagingSenderId: '', firebaseAppId: '' };
+            }
         }
         let PUSH_SERVER_CONFIG = loadPushServerConfig();
         let pushQueueRef = null;
@@ -1979,10 +2034,77 @@
             fcmTokensRef.child(myRoomId).child(tokenKey).set(cleanToken).catch(() => {});
         }
 
+        let fcmMessagingInstance = null;
+        let fcmMessageBound = false;
+
+        async function initFcmWebPush(showFeedback = false) {
+            try {
+                if (typeof firebase === 'undefined' || typeof firebase.messaging !== 'function') {
+                    if (showFeedback) showToast('Firebase Messaging SDK not loaded');
+                    return null;
+                }
+                if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+                    if (showFeedback) showToast('This browser does not support background push');
+                    return null;
+                }
+                if (Notification.permission !== 'granted') {
+                    if (!showFeedback) return null;
+                    const perm = await Notification.requestPermission();
+                    if (perm !== 'granted') {
+                        showToast('Notification permission allow korun background ring-er jonno');
+                        return null;
+                    }
+                }
+                const hasWebCfg = !!(PUSH_SERVER_CONFIG.firebaseApiKey && PUSH_SERVER_CONFIG.messagingSenderId && PUSH_SERVER_CONFIG.firebaseAppId);
+                if (!hasWebCfg || !PUSH_SERVER_CONFIG.vapidPublicKey) {
+                    if (showFeedback) showToast('Settings-e Firebase Web API Key, Sender ID, App ID ar VAPID Key din');
+                    return null;
+                }
+                const swReg = await navigator.serviceWorker.ready;
+                if (!fcmMessagingInstance) {
+                    fcmMessagingInstance = firebase.messaging();
+                }
+                if (!fcmMessageBound) {
+                    fcmMessageBound = true;
+                    fcmMessagingInstance.onMessage((payload) => {
+                        const d = (payload && payload.data) ? payload.data : {};
+                        if (!activeMediaCall && !pendingIncomingCall) {
+                            currentCallType = d.callType === 'audio' ? 'audio' : 'video';
+                            const cName = d.callerName || d.fromRoom || 'Incoming Caller';
+                            document.getElementById('incoming-caller-name').textContent = cName;
+                            document.getElementById('incoming-call-type-label').textContent = currentCallType === 'video' ? 'Live HD Video Call' : 'Live HD Audio Call';
+                            document.getElementById('incoming-call-icon').className = currentCallType === 'video' ? 'fa-solid fa-video' : 'fa-solid fa-phone';
+                            triggerIncomingCallAlert(cName, currentCallType, d.fromRoom || '', d.signalKey || '');
+                        }
+                    });
+                }
+                const token = await fcmMessagingInstance.getToken({
+                    vapidKey: PUSH_SERVER_CONFIG.vapidPublicKey,
+                    serviceWorkerRegistration: swReg
+                });
+                if (token) {
+                    PUSH_SERVER_CONFIG.fcmToken = token;
+                    try { localStorage.setItem('f2f_push_config', JSON.stringify(PUSH_SERVER_CONFIG)); } catch (e) {}
+                    const inputEl = document.getElementById('fcm-device-token-input');
+                    if (inputEl) inputEl.value = token;
+                    registerFcmTokenInDb(token);
+                    if (showFeedback) showToast('Background FCM Call Ring active!');
+                    return token;
+                }
+            } catch (err) {
+                console.warn('FCM init skipped:', err);
+                if (showFeedback) showToast('FCM Token error: ' + (err?.message || 'Check Firebase Web config'));
+            }
+            return null;
+        }
+
         function savePushServerConfig() {
             const fcmToken = (document.getElementById('fcm-device-token-input')?.value || '').trim();
             const webhookUrl = (document.getElementById('push-webhook-input')?.value || '').trim();
             const vapidPublicKey = (document.getElementById('push-vapid-input')?.value || '').trim();
+            const firebaseApiKey = (document.getElementById('fb-api-key-input')?.value || '').trim();
+            const messagingSenderId = (document.getElementById('fb-sender-id-input')?.value || '').trim();
+            const firebaseAppId = (document.getElementById('fb-app-id-input')?.value || '').trim();
             if (webhookUrl) {
                 try {
                     const u = new URL(webhookUrl);
@@ -1995,10 +2117,15 @@
                     return;
                 }
             }
-            PUSH_SERVER_CONFIG = { fcmToken, webhookUrl, vapidPublicKey };
+            PUSH_SERVER_CONFIG = { fcmToken, webhookUrl, vapidPublicKey, firebaseApiKey, messagingSenderId, firebaseAppId };
             try { localStorage.setItem('f2f_push_config', JSON.stringify(PUSH_SERVER_CONFIG)); } catch (e) {}
             if (fcmToken) registerFcmTokenInDb(fcmToken);
-            showToast('FCM Token & Cloud Relay settings saved');
+            if (firebaseApiKey && messagingSenderId && firebaseAppId && vapidPublicKey) {
+                showToast('Saved! Reloading to activate background FCM...');
+                setTimeout(() => location.reload(), 600);
+            } else {
+                showToast('FCM Token & Cloud Relay settings saved');
+            }
         }
 
         function notifyRemotePushRelay({ toRoom, callerName, callType, signalKey }) {
@@ -2195,7 +2322,7 @@
                         document.getElementById('incoming-caller-name').textContent = p.callerName || p.callerPhone || 'Incoming Caller';
                         document.getElementById('incoming-call-type-label').textContent = currentCallType === 'video' ? 'Live HD Video Call' : 'Live HD Audio Call';
                         document.getElementById('incoming-call-icon').className = currentCallType === 'video' ? 'fa-solid fa-video' : 'fa-solid fa-phone';
-                        triggerIncomingCallAlert(p.callerName || p.callerPhone || 'Incoming Caller', currentCallType, p.callerPhone || '');
+                        triggerIncomingCallAlert(p.callerName || p.callerPhone || 'Incoming Caller', currentCallType, p.callerPhone || '', p.signalKey || '');
                     }
                 }
             });
@@ -2232,7 +2359,38 @@
             initFirebaseRTDB();
             initPeerConnection();
             updateInstallBannerVisibility();
+            handleLaunchCallActionFromUrl();
         });
+
+        function handleLaunchCallActionFromUrl() {
+            try {
+                const params = new URLSearchParams(window.location.search);
+                const action = params.get('call_action');
+                if (!action) return;
+                const caller = params.get('caller') || 'Incoming Caller';
+                const callType = params.get('call_type') === 'audio' ? 'audio' : 'video';
+                const fromRoom = params.get('from_room') || '';
+                const signalKey = params.get('signal_key') || '';
+                window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
+
+                currentCallType = callType;
+                if (signalKey) pendingSignalKey = signalKey;
+                const nameEl = document.getElementById('incoming-caller-name');
+                const labelEl = document.getElementById('incoming-call-type-label');
+                const iconEl = document.getElementById('incoming-call-icon');
+                if (nameEl) nameEl.textContent = caller;
+                if (labelEl) labelEl.textContent = callType === 'video' ? 'Live HD Video Call' : 'Live HD Audio Call';
+                if (iconEl) iconEl.className = callType === 'video' ? 'fa-solid fa-video' : 'fa-solid fa-phone';
+
+                if (action === 'accept') {
+                    setTimeout(() => { acceptIncomingCall().catch(() => {}); }, 600);
+                } else if (action === 'reject') {
+                    setTimeout(() => { rejectIncomingCall(); }, 300);
+                } else {
+                    triggerIncomingCallAlert(caller, callType, fromRoom, signalKey);
+                }
+            } catch (e) {}
+        }
 
         function compressAvatarImage(file, callback) {
             const reader = new FileReader();
@@ -4259,8 +4417,14 @@ function toggleEmojiPicker(force) {
                         <p class="text-xs text-gray-500">Registers this device's FCM token to RTDB (/fcm_tokens) and links optional Cloud Function / Push relay.</p>
                         <input id="fcm-device-token-input" type="text" placeholder="FCM Device Token (optional or auto-registered)" value="${escapeHTML(PUSH_SERVER_CONFIG.fcmToken || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
                         <input id="push-webhook-input" type="url" placeholder="Cloud Function / Push Webhook URL (https://...)" value="${escapeHTML(PUSH_SERVER_CONFIG.webhookUrl || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
-                        <input id="push-vapid-input" type="text" placeholder="VAPID Public Key (optional)" value="${escapeHTML(PUSH_SERVER_CONFIG.vapidPublicKey || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
-                        <button type="button" onclick="savePushServerConfig()" class="w-full py-2.5 rounded-full bg-[#008069] text-white font-bold text-xs">Save FCM Token & Cloud Relay</button>
+                        <input id="push-vapid-input" type="text" placeholder="VAPID Public Key (Firebase Console -> Cloud Messaging)" value="${escapeHTML(PUSH_SERVER_CONFIG.vapidPublicKey || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-api-key-input" type="text" placeholder="Firebase Web API Key (for closed-app push)" value="${escapeHTML(PUSH_SERVER_CONFIG.firebaseApiKey || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-sender-id-input" type="text" placeholder="Firebase Messaging Sender ID" value="${escapeHTML(PUSH_SERVER_CONFIG.messagingSenderId || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-app-id-input" type="text" placeholder="Firebase Web App ID" value="${escapeHTML(PUSH_SERVER_CONFIG.firebaseAppId || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" onclick="savePushServerConfig()" class="w-full py-2.5 rounded-full bg-[#008069] text-white font-bold text-xs">Save FCM Config</button>
+                            <button type="button" onclick="initFcmWebPush(true)" class="w-full py-2.5 rounded-full bg-emerald-600 text-white font-bold text-xs">Auto-Register Token</button>
+                        </div>
                     </div>
                     <div class="border-t pt-3 mt-3 space-y-2" id="turn-section-anchor">
                     </div>

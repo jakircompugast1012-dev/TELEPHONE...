@@ -1,4 +1,4 @@
-const CACHE_NAME = 'telephone-pwa-v8';
+const CACHE_NAME = 'telephone-pwa-v9';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -130,8 +130,8 @@ self.addEventListener('notificationclick', (event) => {
       }
       if (self.clients.openWindow) {
         const sep = baseUrl.includes('?') ? '&' : '?';
-        const extra = `call_action=${encodeURIComponent(action)}&caller=${encodeURIComponent(payloadData.callerName || '')}&call_type=${encodeURIComponent(payloadData.callType || 'video')}`;
-        const target = action === 'open' ? baseUrl : `${baseUrl}${sep}${extra}`;
+        const extra = `call_action=${encodeURIComponent(action)}&caller=${encodeURIComponent(payloadData.callerName || '')}&call_type=${encodeURIComponent(payloadData.callType || 'video')}&from_room=${encodeURIComponent(payloadData.callerPhone || '')}&signal_key=${encodeURIComponent(payloadData.signalKey || '')}`;
+        const target = `${baseUrl}${sep}${extra}`;
         return self.clients.openWindow(target);
       }
     })
