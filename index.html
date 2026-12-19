@@ -2013,12 +2013,12 @@
                     fcmToken: typeof saved.fcmToken === 'string' ? saved.fcmToken : '',
                     webhookUrl: typeof saved.webhookUrl === 'string' ? saved.webhookUrl : '',
                     vapidPublicKey: typeof saved.vapidPublicKey === 'string' ? saved.vapidPublicKey : '',
-                    firebaseApiKey: typeof saved.firebaseApiKey === 'string' ? saved.firebaseApiKey : '',
-                    messagingSenderId: typeof saved.messagingSenderId === 'string' ? saved.messagingSenderId : '',
-                    firebaseAppId: typeof saved.firebaseAppId === 'string' ? saved.firebaseAppId : ''
+                    firebaseApiKey: (typeof saved.firebaseApiKey === 'string' && saved.firebaseApiKey) ? saved.firebaseApiKey : 'AIzaSyDddyVo19cKS5H1UpWIv62xv4FBPWZBygc',
+                    messagingSenderId: (typeof saved.messagingSenderId === 'string' && saved.messagingSenderId) ? saved.messagingSenderId : '386014874193',
+                    firebaseAppId: (typeof saved.firebaseAppId === 'string' && saved.firebaseAppId) ? saved.firebaseAppId : '1:386014874193:web:3a2f2d09359a238585c670'
                 };
             } catch (e) {
-                return { fcmToken: '', webhookUrl: '', vapidPublicKey: '', firebaseApiKey: '', messagingSenderId: '', firebaseAppId: '' };
+                return { fcmToken: '', webhookUrl: '', vapidPublicKey: '', firebaseApiKey: 'AIzaSyDddyVo19cKS5H1UpWIv62xv4FBPWZBygc', messagingSenderId: '386014874193', firebaseAppId: '1:386014874193:web:3a2f2d09359a238585c670' };
             }
         }
         let PUSH_SERVER_CONFIG = loadPushServerConfig();
@@ -4570,6 +4570,20 @@ function toggleEmojiPicker(force) {
                         <button onclick="requestCallNotificationPermission(true)" class="w-full py-2.5 rounded-full bg-[#008069] text-white font-bold text-xs">
                             <i class="fa-solid fa-bell mr-1"></i> Enable Background Ring & Notifications
                         </button>
+                    </div>
+                    <div class="border-t pt-3 mt-3 space-y-2">
+                        <p class="font-bold text-sm">Firebase Cloud Functions + FCM</p>
+                        <p class="text-xs text-gray-500">Registers this device's FCM token to RTDB (/fcm_tokens) for closed-app incoming call alerts.</p>
+                        <input id="fcm-device-token-input" type="text" placeholder="FCM Device Token (auto-registered below)" value="${escapeHTML(PUSH_SERVER_CONFIG.fcmToken || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="push-webhook-input" type="url" placeholder="Cloud Function / Push Webhook URL (optional https://...)" value="${escapeHTML(PUSH_SERVER_CONFIG.webhookUrl || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="push-vapid-input" type="text" placeholder="VAPID Public Key (Firebase Console -> Cloud Messaging)" value="${escapeHTML(PUSH_SERVER_CONFIG.vapidPublicKey || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-api-key-input" type="text" placeholder="Firebase Web API Key" value="${escapeHTML(PUSH_SERVER_CONFIG.firebaseApiKey || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-sender-id-input" type="text" placeholder="Firebase Messaging Sender ID" value="${escapeHTML(PUSH_SERVER_CONFIG.messagingSenderId || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <input id="fb-app-id-input" type="text" placeholder="Firebase Web App ID" value="${escapeHTML(PUSH_SERVER_CONFIG.firebaseAppId || '')}" class="w-full bg-gray-100 dark:bg-wa-bgDark rounded-xl px-3 py-2 text-xs">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" onclick="savePushServerConfig()" class="w-full py-2.5 rounded-full bg-[#008069] text-white font-bold text-xs">Save FCM Config</button>
+                            <button type="button" onclick="initFcmWebPush(true)" class="w-full py-2.5 rounded-full bg-emerald-600 text-white font-bold text-xs">Auto-Register Token</button>
+                        </div>
                     </div>
                     <div class="border-t pt-3 mt-3 space-y-2">
                         <p class="font-bold text-sm">TURN Server (for better call connectivity)</p>
